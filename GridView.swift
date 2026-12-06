@@ -92,6 +92,9 @@ struct ItemContextMenu: View {
             }
         }
         Divider()
+        Button("Rename…") { state.rename(item.url) }
+        Button("Move to Trash") { state.trash(urls) }
+        Divider()
         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(urls) }
         Button("Quick Preview") { state.previewURL = item.url }
     }
