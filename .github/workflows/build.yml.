@@ -1,0 +1,19 @@
+name: Build Image Desk
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build app and DMG
+        run: bash build_app.sh
+      - name: Upload DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: ImageDesk-DMG
+          path: ImageDesk.dmg
