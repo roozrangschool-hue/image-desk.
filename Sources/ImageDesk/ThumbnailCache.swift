@@ -24,11 +24,11 @@ final class ThumbnailCache: @unchecked Sendable {
         let url = item.url
         let cg: CGImage? = await Task.detached(priority: .utility) { () async -> CGImage? in
             let ext = url.pathExtension.lowercased()
-            if ext == "pdf" || ext == "ai" {
+            if FileKind.pdfLike.contains(ext) {
                 if let q = await Self.quickLook(url, side: bucket) { return q }
                 return Self.renderPDF(url, maxPixel: bucket * 2)
             }
-            if ext == "psd" {
+            if FileKind.quickLookFirst.contains(ext) {
                 if let q = await Self.quickLook(url, side: bucket) { return q }
                 return Self.imageIO(url, maxPixel: bucket * 2)
             }
@@ -47,7 +47,7 @@ final class ThumbnailCache: @unchecked Sendable {
         if let c = fulls.object(forKey: key) { return c }
         let cg: CGImage? = await Task.detached(priority: .userInitiated) { () async -> CGImage? in
             let ext = url.pathExtension.lowercased()
-            if ext == "pdf" || ext == "ai" {
+            if FileKind.pdfLike.contains(ext) {
                 if let c = Self.renderPDF(url, maxPixel: 4000) { return c }
                 return await Self.quickLook(url, side: 4000)
             }

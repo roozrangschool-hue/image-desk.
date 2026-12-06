@@ -143,7 +143,7 @@ struct StatusBar: View {
             Spacer()
             if let i = state.infoItem {
                 Text(i.name).lineLimit(1).truncationMode(.middle)
-                Text("\(i.width) × \(i.height) px")
+                Text(i.width > 0 ? "\(i.width) × \(i.height) px" : i.url.pathExtension.uppercased())
                 Text(fileSize(i.url))
                 Text(i.modified.formatted(date: .abbreviated, time: .shortened))
             }

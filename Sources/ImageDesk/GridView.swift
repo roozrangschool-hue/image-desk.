@@ -62,7 +62,7 @@ struct ThumbCell: View {
                     .stroke(selected ? Color.accentColor : .clear, lineWidth: 2))
             Text(item.name).font(.caption).lineLimit(1).truncationMode(.middle)
                 .foregroundStyle(selected ? Color.white : Color.secondary)
-            Text("\(item.width)×\(item.height)").font(.caption2).foregroundStyle(.tertiary)
+            Text(item.sizeText).font(.caption2).foregroundStyle(.tertiary)
         }
         .padding(6)
         .background(selected ? Color.accentColor.opacity(0.22) : .clear)

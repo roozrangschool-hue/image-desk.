@@ -86,7 +86,7 @@ struct ComparePanel: View {
         .clipped()
         .overlay(alignment: .topLeading) {
             if let item {
-                Text("\(index + 1) · \(item.name) · \(item.width)×\(item.height)")
+                Text("\(index + 1) · \(item.name) · \(item.sizeText)")
                     .font(.caption)
                     .padding(.horizontal, 8).padding(.vertical, 3)
                     .background(.black.opacity(0.6), in: Capsule())

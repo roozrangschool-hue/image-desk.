@@ -2,6 +2,18 @@ import SwiftUI
 import AppKit
 import ImageIO
 
+enum FileKind {
+    static let raster: Set<String> = [
+        "jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "webp", "heic", "heif", "avif", "jp2",
+        "psd", "dng", "cr2", "cr3", "nef", "arw"
+    ]
+    static let pdfLike: Set<String> = ["pdf", "ai"]
+    static let vectorViaQuickLook: Set<String> = ["svg", "eps"]
+    static let quickLookFirst: Set<String> = ["psd", "svg", "eps"]
+    static let illustrator: Set<String> = ["ai", "eps", "svg"]
+    static let all: Set<String> = raster.union(pdfLike).union(vectorViaQuickLook)
+}
+
 struct ImageItem: Identifiable, Hashable {
     let url: URL
     let name: String
@@ -9,6 +21,7 @@ struct ImageItem: Identifiable, Hashable {
     let width: Int
     let height: Int
     var id: URL { url }
+    var sizeText: String { width > 0 ? "\(width)×\(height)" : url.pathExtension.uppercased() }
 }
 
 @MainActor
@@ -106,7 +119,7 @@ final class AppState: ObservableObject {
     }
 
     nonisolated static func scan(_ folder: URL, cache: [URL: ImageItem]) -> [ImageItem] {
-        let exts: Set<String> = ["jpg", "jpeg", "png", "psd", "pdf", "ai"]
+        let exts = FileKind.all
         guard let urls = try? FileManager.default.contentsOfDirectory(
             at: folder, includingPropertiesForKeys: [.contentModificationDateKey],
             options: [.skipsHiddenFiles]) else { return [] }
@@ -117,7 +130,7 @@ final class AppState: ObservableObject {
             if let c = cache[u], c.modified == date { out.append(c); continue }
             var w = 0, h = 0
             let ext = u.pathExtension.lowercased()
-            if ext == "pdf" || ext == "ai" {
+            if FileKind.pdfLike.contains(ext) {
                 if let doc = CGPDFDocument(u as CFURL), let page = doc.page(at: 1) {
                     let b = page.getBoxRect(.cropBox)
                     let r = page.rotationAngle
@@ -248,8 +261,8 @@ final class AppState: ObservableObject {
     func openSelected() {
         let urls = urlsForPhotoshop
         guard !urls.isEmpty else { return }
-        let ai = urls.filter { $0.pathExtension.lowercased() == "ai" }
-        let rest = urls.filter { $0.pathExtension.lowercased() != "ai" }
+        let ai = urls.filter { FileKind.illustrator.contains($0.pathExtension.lowercased()) }
+        let rest = urls.filter { !FileKind.illustrator.contains($0.pathExtension.lowercased()) }
         if !ai.isEmpty {
             if appURL(bundleID: "com.adobe.illustrator") != nil {
                 open(ai, bundleID: "com.adobe.illustrator", name: "Illustrator")
