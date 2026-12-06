@@ -242,17 +242,60 @@ final class AppState: ObservableObject {
         return items.filter { selection.contains($0.url) }.map(\.url)
     }
 
-    func openInPhotoshop() {
+    /// Return / double-click: .ai opens in Illustrator, everything else in Photoshop.
+    func openSelected() {
         let urls = urlsForPhotoshop
         guard !urls.isEmpty else { return }
-        guard let app = Self.photoshopURL() else {
+        let ai = urls.filter { $0.pathExtension.lowercased() == "ai" }
+        let rest = urls.filter { $0.pathExtension.lowercased() != "ai" }
+        if !ai.isEmpty {
+            if appURL(bundleID: "com.adobe.illustrator") != nil {
+                open(ai, bundleID: "com.adobe.illustrator", name: "Illustrator")
+            } else {
+                openWithDefault(ai)
+            }
+        }
+        if !rest.isEmpty { open(rest, bundleID: "com.adobe.Photoshop", name: "Photoshop") }
+    }
+
+    func appURL(bundleID: String) -> URL? {
+        if bundleID == "com.adobe.Photoshop" { return Self.photoshopURL() }
+        return NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+    }
+
+    func open(_ urls: [URL], bundleID: String, name: String) {
+        guard let app = appURL(bundleID: bundleID) else {
             let a = NSAlert()
-            a.messageText = "Photoshop not found"
-            a.informativeText = "Install Photoshop in /Applications to use this feature."
+            a.messageText = "\(name) not found"
+            a.informativeText = "Install \(name) in /Applications to use this feature."
             a.runModal()
             return
         }
-        NSWorkspace.shared.open(urls, withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+        open(urls, appURL: app)
+    }
+
+    func open(_ urls: [URL], appURL: URL) {
+        NSWorkspace.shared.open(urls, withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration())
+    }
+
+    func openWithDefault(_ urls: [URL]) {
+        for u in urls { NSWorkspace.shared.open(u) }
+    }
+
+    func appsToOpen(_ url: URL) -> [URL] {
+        NSWorkspace.shared.urlsForApplications(toOpen: url)
+    }
+
+    func appName(_ app: URL) -> String {
+        FileManager.default.displayName(atPath: app.path).replacingOccurrences(of: ".app", with: "")
+    }
+
+    /// Files a context-menu action applies to: the whole selection if the clicked item is part of it.
+    func targetURLs(for item: ImageItem) -> [URL] {
+        if mode == .grid && selection.contains(item.url) {
+            return items.filter { selection.contains($0.url) }.map(\.url)
+        }
+        return [item.url]
     }
 
     private static func photoshopURL() -> URL? {

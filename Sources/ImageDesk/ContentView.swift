@@ -56,10 +56,10 @@ struct ContentView: View {
                 if state.mode == .grid {
                     Slider(value: $state.thumbSize, in: 90...320).frame(width: 110)
                 }
-                Button { state.openInPhotoshop() } label: {
-                    Label("Photoshop", systemImage: "arrow.up.forward.app")
+                Button { state.openSelected() } label: {
+                    Label("Open in App", systemImage: "arrow.up.forward.app")
                 }
-                .help("Open in Photoshop (Return)")
+                .help("Open (Return): AI in Illustrator, others in Photoshop")
                 .disabled(state.urlsForPhotoshop.isEmpty)
             }
         }
@@ -76,7 +76,7 @@ struct ContentView: View {
         case .escape:
             if state.previewURL != nil { state.previewURL = nil; return .handled }
             return .ignored
-        case .return: state.openInPhotoshop(); return .handled
+        case .return: state.openSelected(); return .handled
         case .leftArrow: state.move(-1); return .handled
         case .rightArrow: state.move(1); return .handled
         case .upArrow: state.move(-state.columns, vertical: true); return .handled

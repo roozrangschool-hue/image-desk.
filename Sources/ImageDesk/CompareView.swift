@@ -97,6 +97,7 @@ struct ComparePanel: View {
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { state.resetView() }
         .onTapGesture { state.activeSlot = index }
+        .contextMenu { if let item { ItemContextMenu(item: item) } }
         .gesture(
             DragGesture(minimumDistance: 3)
                 .onChanged { v in

@@ -16,9 +16,10 @@ struct GridView: View {
                                 .id(item.url)
                                 .onTapGesture(count: 2) {
                                     state.selection = [item.url]; state.anchor = item.url
-                                    state.openInPhotoshop()
+                                    state.openSelected()
                                 }
                                 .onTapGesture { state.click(item) }
+                                .contextMenu { ItemContextMenu(item: item) }
                         }
                     }
                     .padding(16)
@@ -71,5 +72,27 @@ struct ThumbCell: View {
         .task(id: "\(item.modified.timeIntervalSince1970)|\(bucket)") {
             image = await ThumbnailCache.shared.thumbnail(for: item, bucket: bucket)
         }
+    }
+}
+
+struct ItemContextMenu: View {
+    let item: ImageItem
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        let urls = state.targetURLs(for: item)
+        Button("Open in Photoshop") { state.open(urls, bundleID: "com.adobe.Photoshop", name: "Photoshop") }
+            .disabled(state.appURL(bundleID: "com.adobe.Photoshop") == nil)
+        Button("Open in Illustrator") { state.open(urls, bundleID: "com.adobe.illustrator", name: "Illustrator") }
+            .disabled(state.appURL(bundleID: "com.adobe.illustrator") == nil)
+        Button("Open with Default App") { state.openWithDefault(urls) }
+        Menu("Open With") {
+            ForEach(state.appsToOpen(item.url), id: \.self) { app in
+                Button(state.appName(app)) { state.open(urls, appURL: app) }
+            }
+        }
+        Divider()
+        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(urls) }
+        Button("Quick Preview") { state.previewURL = item.url }
     }
 }
