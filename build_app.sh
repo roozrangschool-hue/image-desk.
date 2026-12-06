@@ -10,6 +10,16 @@ rm -rf "$APP" dmg_staging ImageDesk.dmg
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/ImageDesk"
 
+# app icon: AppIcon.png (1024x1024) -> AppIcon.icns
+if [ -f AppIcon.png ]; then
+  rm -rf AppIcon.iconset && mkdir AppIcon.iconset
+  for s in 16 32 128 256 512; do
+    sips -z $s $s AppIcon.png --out "AppIcon.iconset/icon_${s}x${s}.png"
+    sips -z $((s*2)) $((s*2)) AppIcon.png --out "AppIcon.iconset/icon_${s}x${s}@2x.png"
+  done
+  iconutil -c icns AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
+fi
+
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -19,6 +29,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleDisplayName</key><string>Image Desk</string>
     <key>CFBundleIdentifier</key><string>com.roozrang.imagedesk</string>
     <key>CFBundleExecutable</key><string>ImageDesk</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>1.0</string>
     <key>CFBundleVersion</key><string>1</string>
