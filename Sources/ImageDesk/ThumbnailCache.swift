@@ -23,7 +23,12 @@ final class ThumbnailCache: @unchecked Sendable {
         if let c = thumbs.object(forKey: key) { return c }
         let url = item.url
         let cg: CGImage? = await Task.detached(priority: .utility) { () async -> CGImage? in
-            if url.pathExtension.lowercased() == "psd" {
+            let ext = url.pathExtension.lowercased()
+            if ext == "pdf" || ext == "ai" {
+                if let q = await Self.quickLook(url, side: bucket) { return q }
+                return Self.renderPDF(url, maxPixel: bucket * 2)
+            }
+            if ext == "psd" {
                 if let q = await Self.quickLook(url, side: bucket) { return q }
                 return Self.imageIO(url, maxPixel: bucket * 2)
             }
@@ -41,6 +46,11 @@ final class ThumbnailCache: @unchecked Sendable {
         let key = "\(url.path)|\(Self.modDate(url))" as NSString
         if let c = fulls.object(forKey: key) { return c }
         let cg: CGImage? = await Task.detached(priority: .userInitiated) { () async -> CGImage? in
+            let ext = url.pathExtension.lowercased()
+            if ext == "pdf" || ext == "ai" {
+                if let c = Self.renderPDF(url, maxPixel: 4000) { return c }
+                return await Self.quickLook(url, side: 4000)
+            }
             if let src = CGImageSourceCreateWithURL(url as CFURL, nil),
                let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
                let w = p[kCGImagePropertyPixelWidth] as? Int,
@@ -52,6 +62,29 @@ final class ThumbnailCache: @unchecked Sendable {
         let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
         fulls.setObject(img, forKey: key)
         return img
+    }
+
+    /// Renders page 1 of a PDF (or PDF-compatible .ai) on a white background.
+    private static func renderPDF(_ url: URL, maxPixel: Int) -> CGImage? {
+        guard let doc = CGPDFDocument(url as CFURL), let page = doc.page(at: 1) else { return nil }
+        let box = page.getBoxRect(.cropBox)
+        let rot = page.rotationAngle
+        let rotated = (rot == 90 || rot == 270)
+        let pw = rotated ? box.height : box.width
+        let ph = rotated ? box.width : box.height
+        guard pw > 0, ph > 0 else { return nil }
+        let scale = CGFloat(min(maxPixel, 5000)) / max(pw, ph)
+        let w = max(1, Int(pw * scale))
+        let h = max(1, Int(ph * scale))
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        let rect = CGRect(x: 0, y: 0, width: w, height: h)
+        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+        ctx.fill(rect)
+        ctx.concatenate(page.getDrawingTransform(.cropBox, rect: rect, rotate: 0, preserveAspectRatio: true))
+        ctx.drawPDFPage(page)
+        return ctx.makeImage()
     }
 
     private static func imageIO(_ url: URL, maxPixel: Int) -> CGImage? {

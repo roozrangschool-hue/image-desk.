@@ -104,7 +104,7 @@ final class AppState: ObservableObject {
     }
 
     nonisolated static func scan(_ folder: URL, cache: [URL: ImageItem]) -> [ImageItem] {
-        let exts: Set<String> = ["jpg", "jpeg", "png", "psd"]
+        let exts: Set<String> = ["jpg", "jpeg", "png", "psd", "pdf", "ai"]
         guard let urls = try? FileManager.default.contentsOfDirectory(
             at: folder, includingPropertiesForKeys: [.contentModificationDateKey],
             options: [.skipsHiddenFiles]) else { return [] }
@@ -114,7 +114,16 @@ final class AppState: ObservableObject {
                 .contentModificationDate ?? .distantPast
             if let c = cache[u], c.modified == date { out.append(c); continue }
             var w = 0, h = 0
-            if let src = CGImageSourceCreateWithURL(u as CFURL, nil),
+            let ext = u.pathExtension.lowercased()
+            if ext == "pdf" || ext == "ai" {
+                if let doc = CGPDFDocument(u as CFURL), let page = doc.page(at: 1) {
+                    let b = page.getBoxRect(.cropBox)
+                    let r = page.rotationAngle
+                    let rotated = (r == 90 || r == 270)
+                    w = Int((rotated ? b.height : b.width).rounded())
+                    h = Int((rotated ? b.width : b.height).rounded())
+                }
+            } else if let src = CGImageSourceCreateWithURL(u as CFURL, nil),
                let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] {
                 w = (p[kCGImagePropertyPixelWidth] as? Int) ?? 0
                 h = (p[kCGImagePropertyPixelHeight] as? Int) ?? 0
