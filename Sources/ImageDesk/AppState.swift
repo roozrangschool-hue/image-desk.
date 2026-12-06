@@ -47,6 +47,7 @@ final class AppState: ObservableObject {
     private var rawItems: [ImageItem] = []
     private var timer: Timer?
     private var scanning = false
+    private var generation = 0
 
     // MARK: Folder
 
@@ -84,15 +85,16 @@ final class AppState: ObservableObject {
         guard let folder, !scanning else { return }
         scanning = true
         let cache = Dictionary(rawItems.map { ($0.url, $0) }, uniquingKeysWith: { a, _ in a })
+        let gen = generation
         Task.detached(priority: .utility) {
             let result = AppState.scan(folder, cache: cache)
-            await MainActor.run { [weak self] in self?.apply(result, for: folder) }
+            await MainActor.run { [weak self] in self?.apply(result, for: folder, gen: gen) }
         }
     }
 
-    private func apply(_ result: [ImageItem], for f: URL) {
+    private func apply(_ result: [ImageItem], for f: URL, gen: Int) {
         scanning = false
-        guard f == folder else { return }
+        guard gen == generation, f == folder else { return }
         isLoading = false
         guard result != rawItems else { return }
         rawItems = result
@@ -256,6 +258,97 @@ final class AppState: ObservableObject {
             }
         }
         if !rest.isEmpty { open(rest, bundleID: "com.adobe.Photoshop", name: "Photoshop") }
+    }
+
+    // MARK: Rename & Trash
+
+    private func showError(_ message: String) {
+        let a = NSAlert()
+        a.alertStyle = .warning
+        a.messageText = message
+        a.runModal()
+    }
+
+    func renameSelected() {
+        let urls = urlsForPhotoshop
+        guard urls.count == 1, let u = urls.first else { return }
+        rename(u)
+    }
+
+    func rename(_ url: URL) {
+        let ext = url.pathExtension
+        let alert = NSAlert()
+        alert.messageText = "Rename"
+        alert.informativeText = ext.isEmpty ? "" : "The .\(ext) extension is kept."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        field.stringValue = url.deletingPathExtension().lastPathComponent
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        var base = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !ext.isEmpty, base.lowercased().hasSuffix("." + ext.lowercased()) {
+            base = String(base.dropLast(ext.count + 1))
+        }
+        guard !base.isEmpty, !base.contains("/"), !base.contains(":") else {
+            showError("Invalid name."); return
+        }
+        let newName = ext.isEmpty ? base : base + "." + ext
+        if newName == url.lastPathComponent { return }
+        let dest = url.deletingLastPathComponent().appendingPathComponent(newName)
+        let sameFileDifferentCase = dest.path.lowercased() == url.path.lowercased()
+        if !sameFileDifferentCase && FileManager.default.fileExists(atPath: dest.path) {
+            showError("A file named “\(newName)” already exists."); return
+        }
+        do { try FileManager.default.moveItem(at: url, to: dest) }
+        catch { showError(error.localizedDescription); return }
+
+        generation += 1
+        if let i = rawItems.firstIndex(where: { $0.url == url }) {
+            let old = rawItems[i]
+            let mod = (try? dest.resourceValues(forKeys: [.contentModificationDateKey]))?
+                .contentModificationDate ?? old.modified
+            rawItems[i] = ImageItem(url: dest, name: newName, modified: mod,
+                                    width: old.width, height: old.height)
+            applySort()
+        }
+        selection = [dest]; anchor = dest
+        for k in slots.indices where slots[k] == url { slots[k] = dest }
+        if previewURL == url { previewURL = dest }
+    }
+
+    func trashSelected() { trash(urlsForPhotoshop) }
+
+    /// Moves files to the Trash (recoverable from Finder).
+    func trash(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        if urls.count > 1 {
+            let a = NSAlert()
+            a.messageText = "Move \(urls.count) items to the Trash?"
+            a.addButton(withTitle: "Move to Trash")
+            a.addButton(withTitle: "Cancel")
+            guard a.runModal() == .alertFirstButtonReturn else { return }
+        }
+        let firstIndex = urls.compactMap { index(of: $0) }.min() ?? 0
+        var removed = Set<URL>()
+        for u in urls {
+            do { try FileManager.default.trashItem(at: u, resultingItemURL: nil); removed.insert(u) }
+            catch { showError(error.localizedDescription) }
+        }
+        guard !removed.isEmpty else { return }
+
+        generation += 1
+        rawItems.removeAll { removed.contains($0.url) }
+        applySort()
+        for k in slots.indices { if let s = slots[k], removed.contains(s) { slots[k] = nil } }
+        if let pv = previewURL, removed.contains(pv) { previewURL = nil }
+        selection = []; anchor = nil
+        if mode == .grid, !items.isEmpty {
+            let u = items[min(firstIndex, items.count - 1)].url
+            selection = [u]; anchor = u
+        }
     }
 
     func appURL(bundleID: String) -> URL? {
