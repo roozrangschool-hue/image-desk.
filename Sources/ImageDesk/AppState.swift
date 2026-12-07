@@ -58,6 +58,8 @@ final class AppState: ObservableObject {
     @Published var ascending = true { didSet { applySort() } }
     @Published var thumbSize: Double = 170
     @Published var previewURL: URL?
+    @Published var expanded: Set<String> = []      // sidebar: expanded folder paths
+    @Published var treeVersion = 0
 
     // Compare
     @Published var compareCount = 2
@@ -78,6 +80,7 @@ final class AppState: ObservableObject {
     private var scanning = false
     private var generation = 0
     private var selectAfterScan: URL?
+    private var childCache: [String: [FolderNode]] = [:]
 
     /// Folders first, then images — the order shown in the grid.
     var orderedURLs: [URL] { folders.map(\.url) + items.map(\.url) }
@@ -108,6 +111,8 @@ final class AppState: ObservableObject {
         rawFolders = []; folders = []
         isLoading = true
         UserDefaults.standard.set(url.path, forKey: "lastFolder")
+        expandAncestors(of: url)
+        invalidateTree()
         rescan()
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
@@ -118,7 +123,7 @@ final class AppState: ObservableObject {
     func goUp() {
         guard let f = folder else { return }
         let parent = f.deletingLastPathComponent()
-        guard parent.standardizedFileURL != f.standardizedFileURL else { return }
+        guard parent.standardizedFileURL.path != f.standardizedFileURL.path else { return }
         open(parent)
         selectAfterScan = f
     }
@@ -139,6 +144,7 @@ final class AppState: ObservableObject {
         guard gen == generation, f == folder else { return }
         isLoading = false
         guard result.items != rawItems || result.folders != rawFolders else { return }
+        if result.folders != rawFolders { invalidateTree() }
         rawItems = result.items
         rawFolders = result.folders
         applySort()
@@ -147,7 +153,7 @@ final class AppState: ObservableObject {
         selection = selection.intersection(urls)
         if let a = anchor, !urls.contains(a) { anchor = nil }
         if let s = selectAfterScan {
-            if let match = urls.first(where: { $0.standardizedFileURL == s.standardizedFileURL }) {
+            if let match = urls.first(where: { $0.standardizedFileURL.path == s.standardizedFileURL.path }) {
                 selection = [match]; anchor = match
             }
             selectAfterScan = nil
@@ -350,8 +356,8 @@ final class AppState: ObservableObject {
         (try? u.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
     }
 
-    func newFolder() {
-        guard let folder else { return }
+    func newFolder(in parent: URL? = nil) {
+        guard let target = parent ?? folder else { return }
         let alert = NSAlert()
         alert.messageText = "New Folder"
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
@@ -365,13 +371,16 @@ final class AppState: ObservableObject {
         guard !name.isEmpty, !name.contains("/"), !name.contains(":") else {
             showError("Invalid name."); return
         }
-        let dest = folder.appendingPathComponent(name)
+        let dest = target.appendingPathComponent(name)
         if FileManager.default.fileExists(atPath: dest.path) {
             showError("An item named “\(name)” already exists."); return
         }
         do { try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: false) }
         catch { showError(error.localizedDescription); return }
         generation += 1
+        invalidateTree()
+        expanded.insert(target.standardizedFileURL.path)
+        guard target.standardizedFileURL.path == folder?.standardizedFileURL.path else { return }
         rawFolders.append(FolderItem(url: dest, name: name, modified: Date()))
         applySort()
         selection = [dest]; anchor = dest
@@ -384,6 +393,9 @@ final class AppState: ObservableObject {
     }
 
     func rename(_ url: URL) {
+        if isProtected(url) {
+            showError("“\(url.lastPathComponent)” is a system folder and can't be renamed."); return
+        }
         let isDir = isDirectory(url)
         let ext = isDir ? "" : url.pathExtension
         let alert = NSAlert()
@@ -415,6 +427,10 @@ final class AppState: ObservableObject {
         catch { showError(error.localizedDescription); return }
 
         generation += 1
+        invalidateTree()
+        let inCurrent = url.deletingLastPathComponent().standardizedFileURL.path == folder?.standardizedFileURL.path
+        if relocateIfNeeded(from: url, to: dest) { return }
+        guard inCurrent else { return }
         if isDir {
             if let i = rawFolders.firstIndex(where: { $0.url == url }) {
                 rawFolders[i] = FolderItem(url: dest, name: newName, modified: rawFolders[i].modified)
@@ -436,7 +452,12 @@ final class AppState: ObservableObject {
     func trashSelected() { trash(currentEntryURLs) }
 
     /// Moves files and folders to the Trash (recoverable from Finder).
-    func trash(_ urls: [URL]) {
+    func trash(_ input: [URL]) {
+        let blocked = input.filter { isProtected($0) }
+        if let b = blocked.first {
+            showError("“\(b.lastPathComponent)” is a system folder and can't be moved to the Trash.")
+        }
+        let urls = input.filter { !isProtected($0) }
         guard !urls.isEmpty else { return }
         let hasFolder = urls.contains { isDirectory($0) }
         if urls.count > 1 || hasFolder {
@@ -453,7 +474,8 @@ final class AppState: ObservableObject {
             guard a.runModal() == .alertFirstButtonReturn else { return }
         }
         let order = orderedURLs
-        let firstIndex = urls.compactMap { order.firstIndex(of: $0) }.min() ?? 0
+        let idxs = urls.compactMap { order.firstIndex(of: $0) }
+        let firstIndex = idxs.min() ?? 0
         var removed = Set<URL>()
         for u in urls {
             do { try FileManager.default.trashItem(at: u, resultingItemURL: nil); removed.insert(u) }
@@ -462,11 +484,14 @@ final class AppState: ObservableObject {
         guard !removed.isEmpty else { return }
 
         generation += 1
+        invalidateTree()
+        for u in removed where relocateIfNeeded(from: u, to: nil) { return }
         rawItems.removeAll { removed.contains($0.url) }
         rawFolders.removeAll { removed.contains($0.url) }
         applySort()
         for k in slots.indices { if let s = slots[k], removed.contains(s) { slots[k] = nil } }
         if let pv = previewURL, removed.contains(pv) { previewURL = nil }
+        guard !idxs.isEmpty else { return }
         selection = []; anchor = nil
         let order2 = orderedURLs
         if mode == .grid, !order2.isEmpty {
@@ -478,29 +503,37 @@ final class AppState: ObservableObject {
     /// Moves files/folders into `dest`. Name clashes are kept apart ("name 2.ext").
     func move(_ urls: [URL], into dest: URL) {
         let fm = FileManager.default
-        let destStd = dest.standardizedFileURL
-        var moved = Set<URL>()
+        let destPath = dest.standardizedFileURL.path
+        var moved = Set<String>()
+        var pairs: [(URL, URL)] = []
+        var blockedName: String?
         for u in urls {
-            let std = u.standardizedFileURL
-            if std == destStd { continue }
-            if std.deletingLastPathComponent() == destStd { continue }
-            if destStd.path.hasPrefix(std.path + "/") { continue }   // folder into itself
+            let src = u.standardizedFileURL.path
+            if isProtected(u) { blockedName = u.lastPathComponent; continue }
+            if src == destPath { continue }
+            if (src as NSString).deletingLastPathComponent == destPath { continue }
+            if destPath.hasPrefix(src + "/") { continue }   // folder into itself
             let target = Self.uniqueURL(dest.appendingPathComponent(u.lastPathComponent))
-            do { try fm.moveItem(at: u, to: target); moved.insert(std) }
+            do { try fm.moveItem(at: u, to: target); moved.insert(src); pairs.append((u, target)) }
             catch { showError(error.localizedDescription) }
         }
+        if let n = blockedName { showError("“\(n)” is a system folder and can't be moved.") }
         guard !moved.isEmpty else { return }
 
         generation += 1
-        rawItems.removeAll { moved.contains($0.url.standardizedFileURL) }
-        rawFolders.removeAll { moved.contains($0.url.standardizedFileURL) }
+        invalidateTree()
+        for (from, to) in pairs where isDirectory(to) {
+            if relocateIfNeeded(from: from, to: to) { return }
+        }
+        rawItems.removeAll { moved.contains($0.url.standardizedFileURL.path) }
+        rawFolders.removeAll { moved.contains($0.url.standardizedFileURL.path) }
         applySort()
         for k in slots.indices {
-            if let s = slots[k], moved.contains(s.standardizedFileURL) { slots[k] = nil }
+            if let s = slots[k], moved.contains(s.standardizedFileURL.path) { slots[k] = nil }
         }
-        if let pv = previewURL, moved.contains(pv.standardizedFileURL) { previewURL = nil }
-        selection = selection.filter { !moved.contains($0.standardizedFileURL) }
-        if let a = anchor, moved.contains(a.standardizedFileURL) { anchor = nil }
+        if let pv = previewURL, moved.contains(pv.standardizedFileURL.path) { previewURL = nil }
+        selection = selection.filter { !moved.contains($0.standardizedFileURL.path) }
+        if let a = anchor, moved.contains(a.standardizedFileURL.path) { anchor = nil }
     }
 
     func moveToChosenFolder(_ urls: [URL]) {
@@ -527,6 +560,67 @@ final class AppState: ObservableObject {
         }
     }
 
+    // MARK: Sidebar tree & safety
+
+    /// If the open folder (or one of its parents) was renamed, moved or trashed, follow it.
+    @discardableResult
+    private func relocateIfNeeded(from old: URL, to new: URL?) -> Bool {
+        guard let f = folder else { return false }
+        let fs = f.standardizedFileURL.path
+        let os = old.standardizedFileURL.path
+        guard fs == os || fs.hasPrefix(os + "/") else { return false }
+        if let new {
+            open(URL(fileURLWithPath: new.standardizedFileURL.path + String(fs.dropFirst(os.count))))
+        } else {
+            open(old.deletingLastPathComponent())
+        }
+        return true
+    }
+
+    private func expandAncestors(of url: URL) {
+        var p = url.standardizedFileURL.path
+        while p != "/" && !p.isEmpty {
+            expanded.insert(p)
+            p = (p as NSString).deletingLastPathComponent
+        }
+    }
+
+    func children(of url: URL) -> [FolderNode] {
+        let key = url.standardizedFileURL.path
+        if let c = childCache[key] { return c }
+        let c = Self.subfolders(of: url).map { FolderNode(url: $0) }
+        childCache[key] = c
+        return c
+    }
+
+    func invalidateTree() {
+        childCache.removeAll()
+        treeVersion += 1
+    }
+
+    nonisolated static func subfolders(of url: URL) -> [URL] {
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey]
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: url, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else { return [] }
+        return urls.filter {
+            let v = try? $0.resourceValues(forKeys: Set(keys))
+            return v?.isDirectory == true && v?.isPackage != true
+        }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+    }
+
+    /// Home, the standard user folders and system folders can't be renamed, moved or trashed.
+    func isProtected(_ url: URL) -> Bool {
+        let p = url.standardizedFileURL.path
+        let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+        let fixed: Set<String> = [
+            home, home + "/Desktop", home + "/Documents", home + "/Downloads", home + "/Pictures",
+            home + "/Movies", home + "/Music", home + "/Public", home + "/Library", home + "/Applications",
+            "/", "/Users", "/Applications", "/System", "/Library", "/Volumes", "/usr", "/bin", "/private"
+        ]
+        if fixed.contains(p) { return true }
+        return (p as NSString).deletingLastPathComponent == "/Volumes"
+    }
+
     // MARK: Drag & drop
 
     /// Provider for dragging an item; remembers the whole selection when the item is part of it.
@@ -542,7 +636,7 @@ final class AppState: ObservableObject {
             guard let url else { return }
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                let inGroup = self.draggingURLs.contains { $0.standardizedFileURL == url.standardizedFileURL }
+                let inGroup = self.draggingURLs.contains { $0.standardizedFileURL.path == url.standardizedFileURL.path }
                 let group = inGroup ? self.draggingURLs : [url]
                 self.draggingURLs = []
                 self.move(group, into: dest)

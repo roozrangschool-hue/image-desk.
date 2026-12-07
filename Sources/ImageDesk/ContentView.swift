@@ -101,20 +101,9 @@ struct FolderNode: Identifiable, Hashable {
     var name: String {
         url == FileManager.default.homeDirectoryForCurrentUser ? "Home" : url.lastPathComponent
     }
-    var children: [FolderNode]? {
-        guard let urls = try? FileManager.default.contentsOfDirectory(
-            at: url, includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey],
-            options: [.skipsHiddenFiles]) else { return nil }
-        let dirs = urls.filter {
-            let v = try? $0.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
-            return v?.isDirectory == true && v?.isPackage != true
-        }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-        return dirs.isEmpty ? nil : dirs.map { FolderNode(url: $0) }
-    }
 }
 
 struct SidebarView: View {
-    @EnvironmentObject var state: AppState
     private let roots: [FolderNode] = {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let names = ["Desktop", "Documents", "Downloads", "Pictures"]
@@ -129,15 +118,63 @@ struct SidebarView: View {
     }()
 
     var body: some View {
-        List(roots, children: \.children,
-             selection: Binding<URL?>(get: { state.folder },
-                                      set: { if let u = $0 { state.open(u) } })) { node in
-            Label(node.name, systemImage: "folder")
-                .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-                    state.handleDrop(providers, into: node.url)
-                }
+        List {
+            ForEach(roots) { node in FolderRow(node: node) }
         }
         .listStyle(.sidebar)
+    }
+}
+
+struct FolderRow: View {
+    let node: FolderNode
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        let kids = state.children(of: node.url)
+        if kids.isEmpty {
+            label
+        } else {
+            DisclosureGroup(isExpanded: expandedBinding) {
+                ForEach(kids) { child in FolderRow(node: child) }
+            } label: {
+                label
+            }
+        }
+    }
+
+    private var key: String { node.url.standardizedFileURL.path }
+
+    private var expandedBinding: Binding<Bool> {
+        Binding(
+            get: { state.expanded.contains(key) },
+            set: { open in
+                if open { state.expanded.insert(key) } else { state.expanded.remove(key) }
+            })
+    }
+
+    private var isCurrent: Bool { state.folder?.standardizedFileURL.path == key }
+
+    private var label: some View {
+        Label(node.name, systemImage: "folder")
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 2)
+            .background(isCurrent ? Color.accentColor.opacity(0.3) : Color.clear)
+            .clipShape(RoundedRectangle(cornerRadius: 5))
+            .contentShape(Rectangle())
+            .onTapGesture { state.open(node.url) }
+            .onDrag { state.dragProvider(for: node.url) }
+            .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+                state.handleDrop(providers, into: node.url)
+            }
+            .contextMenu {
+                Button("New Folder Here…") { state.newFolder(in: node.url) }
+                Button("Rename…") { state.rename(node.url) }
+                    .disabled(state.isProtected(node.url))
+                Button("Move to Trash") { state.trash([node.url]) }
+                    .disabled(state.isProtected(node.url))
+                Divider()
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([node.url]) }
+            }
     }
 }
 

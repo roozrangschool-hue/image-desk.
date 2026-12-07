@@ -32,6 +32,12 @@ struct GridView: View {
                     }
                     .padding(16)
                 }
+                .contextMenu {
+                    Button("New Folder…") { state.newFolder() }
+                    if let f = state.folder {
+                        Button("Open in Finder") { NSWorkspace.shared.open(f) }
+                    }
+                }
                 .onChange(of: state.anchor) { _, a in
                     if let a { proxy.scrollTo(a) }
                 }
