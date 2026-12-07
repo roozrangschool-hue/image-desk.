@@ -588,7 +588,14 @@ final class AppState: ObservableObject {
     func children(of url: URL) -> [FolderNode] {
         let key = url.standardizedFileURL.path
         if let c = childCache[key] { return c }
-        let c = Self.subfolders(of: url).map { FolderNode(url: $0) }
+        var urls = Self.subfolders(of: url)
+        // Desktop, Documents, Downloads and Pictures already have their own entries at the top.
+        let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+        if key == home {
+            let shortcuts: Set<String> = ["Desktop", "Documents", "Downloads", "Pictures"]
+            urls = urls.filter { !shortcuts.contains($0.lastPathComponent) }
+        }
+        let c = urls.map { FolderNode(url: $0) }
         childCache[key] = c
         return c
     }
