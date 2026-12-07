@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct GridView: View {
     @EnvironmentObject var state: AppState
@@ -11,6 +12,13 @@ struct GridView: View {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: cell, maximum: cell + 60), spacing: spacing)],
                               spacing: spacing) {
+                        ForEach(state.folders) { f in
+                            FolderCell(folder: f, size: cell, selected: state.selection.contains(f.url))
+                                .id(f.url)
+                                .onTapGesture(count: 2) { state.open(f.url) }
+                                .onTapGesture { state.click(url: f.url) }
+                                .contextMenu { FolderContextMenu(folder: f) }
+                        }
                         ForEach(state.items) { item in
                             ThumbCell(item: item, size: cell, selected: state.selection.contains(item.url))
                                 .id(item.url)
@@ -44,6 +52,7 @@ struct ThumbCell: View {
     let size: CGFloat
     let selected: Bool
     @State private var image: NSImage?
+    @EnvironmentObject var state: AppState
 
     private var bucket: Int { max(1, Int((size / 100).rounded(.up))) * 100 }
 
@@ -68,7 +77,7 @@ struct ThumbCell: View {
         .background(selected ? Color.accentColor.opacity(0.22) : .clear)
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .contentShape(Rectangle())
-        .onDrag { NSItemProvider(contentsOf: item.url) ?? NSItemProvider() }
+        .onDrag { state.dragProvider(for: item.url) }
         .task(id: "\(item.modified.timeIntervalSince1970)|\(bucket)") {
             image = await ThumbnailCache.shared.thumbnail(for: item, bucket: bucket)
         }
@@ -92,10 +101,66 @@ struct ItemContextMenu: View {
             }
         }
         Divider()
+        Menu("Move to") {
+            ForEach(state.folders) { f in
+                Button(f.name) { state.move(urls, into: f.url) }
+            }
+            if !state.folders.isEmpty { Divider() }
+            Button("Other Folder…") { state.moveToChosenFolder(urls) }
+        }
         Button("Rename…") { state.rename(item.url) }
         Button("Move to Trash") { state.trash(urls) }
         Divider()
         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(urls) }
         Button("Quick Preview") { state.previewURL = item.url }
+    }
+}
+
+struct FolderCell: View {
+    let folder: FolderItem
+    let size: CGFloat
+    let selected: Bool
+    @EnvironmentObject var state: AppState
+    @State private var targeted = false
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Color(white: 0.16)
+                .aspectRatio(1, contentMode: .fit)
+                .overlay {
+                    Image(systemName: "folder.fill")
+                        .resizable().scaledToFit()
+                        .foregroundStyle(Color(white: 0.55))
+                        .padding(size * 0.22)
+                }
+                .overlay(RoundedRectangle(cornerRadius: 3)
+                    .stroke((targeted || selected) ? Color.accentColor : Color.clear, lineWidth: 2))
+            Text(folder.name).font(.caption).lineLimit(1).truncationMode(.middle)
+                .foregroundStyle(selected ? Color.white : Color.secondary)
+            Text("Folder").font(.caption2).foregroundStyle(.tertiary)
+        }
+        .padding(6)
+        .background(targeted ? Color.accentColor.opacity(0.3)
+                             : (selected ? Color.accentColor.opacity(0.22) : Color.clear))
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .contentShape(Rectangle())
+        .onDrag { state.dragProvider(for: folder.url) }
+        .onDrop(of: [.fileURL], isTargeted: $targeted) { providers in
+            state.handleDrop(providers, into: folder.url)
+        }
+    }
+}
+
+struct FolderContextMenu: View {
+    let folder: FolderItem
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        let urls = state.targetURLs(for: folder.url)
+        Button("Open") { state.open(folder.url) }
+        Button("Rename…") { state.rename(folder.url) }
+        Button("Move to Trash") { state.trash(urls) }
+        Divider()
+        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder.url]) }
     }
 }

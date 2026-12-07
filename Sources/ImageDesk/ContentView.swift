@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @EnvironmentObject var state: AppState
@@ -35,8 +36,14 @@ struct ContentView: View {
             .onKeyPress(phases: .down) { handleKey($0) }
         }
         .toolbar {
-            ToolbarItem(placement: .navigation) {
+            ToolbarItemGroup(placement: .navigation) {
                 Button { state.chooseFolder() } label: { Label("Open", systemImage: "folder") }
+                Button { state.goUp() } label: { Label("Up", systemImage: "chevron.up") }
+                    .help("Enclosing folder (⌘↑)")
+                    .disabled(state.folder == nil)
+                Button { state.newFolder() } label: { Label("New Folder", systemImage: "folder.badge.plus") }
+                    .help("New folder (⇧⌘N)")
+                    .disabled(state.folder == nil)
             }
             ToolbarItem(placement: .principal) {
                 Picker("Mode", selection: $state.mode) {
@@ -59,7 +66,7 @@ struct ContentView: View {
                 Button { state.openSelected() } label: {
                     Label("Open in App", systemImage: "arrow.up.forward.app")
                 }
-                .help("Open (Return): AI in Illustrator, others in Photoshop")
+                .help("Open (Return): folders open, AI in Illustrator, others in Photoshop")
                 .disabled(state.urlsForPhotoshop.isEmpty)
             }
         }
@@ -126,6 +133,9 @@ struct SidebarView: View {
              selection: Binding<URL?>(get: { state.folder },
                                       set: { if let u = $0 { state.open(u) } })) { node in
             Label(node.name, systemImage: "folder")
+                .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+                    state.handleDrop(providers, into: node.url)
+                }
         }
         .listStyle(.sidebar)
     }
@@ -138,7 +148,7 @@ struct StatusBar: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            Text("\(state.items.count) images").foregroundStyle(.secondary)
+            Text("\(state.items.count) images" + (state.folders.isEmpty ? "" : " · \(state.folders.count) folders")).foregroundStyle(.secondary)
             if state.selection.count > 1 { Text("\(state.selection.count) selected").foregroundStyle(.secondary) }
             Spacer()
             if let i = state.infoItem {

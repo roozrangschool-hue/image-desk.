@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import ImageIO
+import UniformTypeIdentifiers
 
 enum FileKind {
     static let raster: Set<String> = [
@@ -24,6 +25,18 @@ struct ImageItem: Identifiable, Hashable {
     var sizeText: String { width > 0 ? "\(width)×\(height)" : url.pathExtension.uppercased() }
 }
 
+struct FolderItem: Identifiable, Hashable {
+    let url: URL
+    let name: String
+    let modified: Date
+    var id: URL { url }
+}
+
+struct ScanResult: Equatable {
+    var items: [ImageItem]
+    var folders: [FolderItem]
+}
+
 @MainActor
 final class AppState: ObservableObject {
     enum Mode { case grid, compare }
@@ -34,6 +47,7 @@ final class AppState: ObservableObject {
 
     @Published var folder: URL?
     @Published private(set) var items: [ImageItem] = []
+    @Published private(set) var folders: [FolderItem] = []
     @Published var isLoading = false
     @Published var selection: Set<URL> = []
     @Published var anchor: URL?
@@ -57,10 +71,16 @@ final class AppState: ObservableObject {
     var hoverPanels = false
 
     var columns = 1
+    var draggingURLs: [URL] = []
     private var rawItems: [ImageItem] = []
+    private var rawFolders: [FolderItem] = []
     private var timer: Timer?
     private var scanning = false
     private var generation = 0
+    private var selectAfterScan: URL?
+
+    /// Folders first, then images — the order shown in the grid.
+    var orderedURLs: [URL] { folders.map(\.url) + items.map(\.url) }
 
     // MARK: Folder
 
@@ -85,6 +105,7 @@ final class AppState: ObservableObject {
         selection = []; anchor = nil; previewURL = nil
         slots = [nil, nil, nil, nil]
         rawItems = []; items = []
+        rawFolders = []; folders = []
         isLoading = true
         UserDefaults.standard.set(url.path, forKey: "lastFolder")
         rescan()
@@ -92,6 +113,14 @@ final class AppState: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.rescan() }
         }
+    }
+
+    func goUp() {
+        guard let f = folder else { return }
+        let parent = f.deletingLastPathComponent()
+        guard parent.standardizedFileURL != f.standardizedFileURL else { return }
+        open(parent)
+        selectAfterScan = f
     }
 
     private func rescan() {
@@ -105,31 +134,47 @@ final class AppState: ObservableObject {
         }
     }
 
-    private func apply(_ result: [ImageItem], for f: URL, gen: Int) {
+    private func apply(_ result: ScanResult, for f: URL, gen: Int) {
         scanning = false
         guard gen == generation, f == folder else { return }
         isLoading = false
-        guard result != rawItems else { return }
-        rawItems = result
+        guard result.items != rawItems || result.folders != rawFolders else { return }
+        rawItems = result.items
+        rawFolders = result.folders
         applySort()
-        let urls = Set(result.map(\.url))
+        let urls = Set(result.items.map(\.url)).union(result.folders.map(\.url))
         for i in slots.indices { if let s = slots[i], !urls.contains(s) { slots[i] = nil } }
         selection = selection.intersection(urls)
         if let a = anchor, !urls.contains(a) { anchor = nil }
+        if let s = selectAfterScan {
+            if let match = urls.first(where: { $0.standardizedFileURL == s.standardizedFileURL }) {
+                selection = [match]; anchor = match
+            }
+            selectAfterScan = nil
+        }
     }
 
-    nonisolated static func scan(_ folder: URL, cache: [URL: ImageItem]) -> [ImageItem] {
+    nonisolated static func scan(_ folder: URL, cache: [URL: ImageItem]) -> ScanResult {
         let exts = FileKind.all
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .isDirectoryKey, .isPackageKey]
         guard let urls = try? FileManager.default.contentsOfDirectory(
-            at: folder, includingPropertiesForKeys: [.contentModificationDateKey],
-            options: [.skipsHiddenFiles]) else { return [] }
+            at: folder, includingPropertiesForKeys: keys,
+            options: [.skipsHiddenFiles]) else { return ScanResult(items: [], folders: []) }
         var out: [ImageItem] = []
-        for u in urls where exts.contains(u.pathExtension.lowercased()) {
-            let date = (try? u.resourceValues(forKeys: [.contentModificationDateKey]))?
-                .contentModificationDate ?? .distantPast
+        var dirs: [FolderItem] = []
+        for u in urls {
+            let v = try? u.resourceValues(forKeys: Set(keys))
+            let date = v?.contentModificationDate ?? .distantPast
+            if v?.isDirectory == true {
+                if v?.isPackage != true {
+                    dirs.append(FolderItem(url: u, name: u.lastPathComponent, modified: date))
+                }
+                continue
+            }
+            let ext = u.pathExtension.lowercased()
+            guard exts.contains(ext) else { continue }
             if let c = cache[u], c.modified == date { out.append(c); continue }
             var w = 0, h = 0
-            let ext = u.pathExtension.lowercased()
             if FileKind.pdfLike.contains(ext) {
                 if let doc = CGPDFDocument(u as CFURL), let page = doc.page(at: 1) {
                     let b = page.getBoxRect(.cropBox)
@@ -146,55 +191,63 @@ final class AppState: ObservableObject {
             }
             out.append(ImageItem(url: u, name: u.lastPathComponent, modified: date, width: w, height: h))
         }
-        return out
+        return ScanResult(items: out, folders: dirs)
     }
 
     private func applySort() {
         let asc = ascending
         let key = sortKey
-        items = rawItems.sorted { a, b in
+        let less: (String, Date, String, Date) -> Bool = { an, ad, bn, bd in
             switch key {
             case .name:
-                let r = a.name.localizedStandardCompare(b.name)
+                let r = an.localizedStandardCompare(bn)
                 return asc ? r == .orderedAscending : r == .orderedDescending
             case .date:
-                return asc ? a.modified < b.modified : a.modified > b.modified
+                return asc ? ad < bd : ad > bd
             }
         }
+        items = rawItems.sorted { less($0.name, $0.modified, $1.name, $1.modified) }
+        folders = rawFolders.sorted { less($0.name, $0.modified, $1.name, $1.modified) }
     }
 
     // MARK: Selection & navigation
 
     func index(of url: URL) -> Int? { items.firstIndex { $0.url == url } }
 
-    func click(_ item: ImageItem) {
+    func click(_ item: ImageItem) { click(url: item.url) }
+
+    func click(url: URL) {
         let flags = NSEvent.modifierFlags
-        if flags.contains(.shift), let a = anchor, let i = index(of: a), let j = index(of: item.url) {
-            selection = Set(items[min(i, j)...max(i, j)].map(\.url))
+        let order = orderedURLs
+        if flags.contains(.shift), let a = anchor,
+           let i = order.firstIndex(of: a), let j = order.firstIndex(of: url) {
+            selection = Set(order[min(i, j)...max(i, j)])
         } else if flags.contains(.command) {
-            if selection.contains(item.url) { selection.remove(item.url) } else { selection.insert(item.url) }
-            anchor = item.url
+            if selection.contains(url) { selection.remove(url) } else { selection.insert(url) }
+            anchor = url
         } else {
-            selection = [item.url]; anchor = item.url
+            selection = [url]; anchor = url
         }
     }
 
     func move(_ d: Int, vertical: Bool = false) {
-        guard !items.isEmpty else { return }
         if mode == .compare && previewURL == nil {
-            if !vertical { stepSlot(d) }
+            if !vertical, !items.isEmpty { stepSlot(d) }
             return
         }
-        let cur = anchor.flatMap { index(of: $0) } ?? (d > 0 ? -1 : items.count)
-        let n = min(max(cur + d, 0), items.count - 1)
-        let u = items[n].url
+        let order = orderedURLs
+        guard !order.isEmpty else { return }
+        let cur = anchor.flatMap { order.firstIndex(of: $0) } ?? (d > 0 ? -1 : order.count)
+        let n = min(max(cur + d, 0), order.count - 1)
+        let u = order[n]
         selection = [u]; anchor = u
-        if previewURL != nil { previewURL = u }
+        if previewURL != nil, index(of: u) != nil { previewURL = u }
     }
 
     func togglePreview() {
         if previewURL != nil { previewURL = nil; return }
-        previewURL = mode == .compare ? slots[activeSlot] : anchor
+        if mode == .compare { previewURL = slots[activeSlot]; return }
+        if let a = anchor, index(of: a) != nil { previewURL = a }
     }
 
     // MARK: Compare
@@ -244,7 +297,7 @@ final class AppState: ObservableObject {
         }
     }
 
-    // MARK: Info & Photoshop
+    // MARK: Info & opening
 
     var infoItem: ImageItem? {
         let u: URL? = mode == .compare ? slots[activeSlot] : (selection.count == 1 ? selection.first : nil)
@@ -252,13 +305,24 @@ final class AppState: ObservableObject {
         return items.first { $0.url == u }
     }
 
+    /// Image files the current action applies to (folders excluded).
     var urlsForPhotoshop: [URL] {
         if mode == .compare { return slots[activeSlot].map { [$0] } ?? [] }
         return items.filter { selection.contains($0.url) }.map(\.url)
     }
 
-    /// Return / double-click: .ai opens in Illustrator, everything else in Photoshop.
+    /// Files and folders the current action applies to.
+    var currentEntryURLs: [URL] {
+        if mode == .compare { return slots[activeSlot].map { [$0] } ?? [] }
+        return orderedURLs.filter { selection.contains($0) }
+    }
+
+    /// Return / double-click: a folder opens, .ai/.eps/.svg go to Illustrator, the rest to Photoshop.
     func openSelected() {
+        if mode == .grid {
+            let fs = folders.filter { selection.contains($0.url) }
+            if fs.count == 1 && urlsForPhotoshop.isEmpty { open(fs[0].url); return }
+        }
         let urls = urlsForPhotoshop
         guard !urls.isEmpty else { return }
         let ai = urls.filter { FileKind.illustrator.contains($0.pathExtension.lowercased()) }
@@ -273,7 +337,7 @@ final class AppState: ObservableObject {
         if !rest.isEmpty { open(rest, bundleID: "com.adobe.Photoshop", name: "Photoshop") }
     }
 
-    // MARK: Rename & Trash
+    // MARK: Create / rename / trash / move
 
     private func showError(_ message: String) {
         let a = NSAlert()
@@ -282,19 +346,51 @@ final class AppState: ObservableObject {
         a.runModal()
     }
 
+    private func isDirectory(_ u: URL) -> Bool {
+        (try? u.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
+    }
+
+    func newFolder() {
+        guard let folder else { return }
+        let alert = NSAlert()
+        alert.messageText = "New Folder"
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        field.stringValue = "untitled folder"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Create")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !name.contains("/"), !name.contains(":") else {
+            showError("Invalid name."); return
+        }
+        let dest = folder.appendingPathComponent(name)
+        if FileManager.default.fileExists(atPath: dest.path) {
+            showError("An item named “\(name)” already exists."); return
+        }
+        do { try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: false) }
+        catch { showError(error.localizedDescription); return }
+        generation += 1
+        rawFolders.append(FolderItem(url: dest, name: name, modified: Date()))
+        applySort()
+        selection = [dest]; anchor = dest
+    }
+
     func renameSelected() {
-        let urls = urlsForPhotoshop
+        let urls = currentEntryURLs
         guard urls.count == 1, let u = urls.first else { return }
         rename(u)
     }
 
     func rename(_ url: URL) {
-        let ext = url.pathExtension
+        let isDir = isDirectory(url)
+        let ext = isDir ? "" : url.pathExtension
         let alert = NSAlert()
         alert.messageText = "Rename"
         alert.informativeText = ext.isEmpty ? "" : "The .\(ext) extension is kept."
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
-        field.stringValue = url.deletingPathExtension().lastPathComponent
+        field.stringValue = isDir ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent
         alert.accessoryView = field
         alert.addButton(withTitle: "Rename")
         alert.addButton(withTitle: "Cancel")
@@ -313,13 +409,18 @@ final class AppState: ObservableObject {
         let dest = url.deletingLastPathComponent().appendingPathComponent(newName)
         let sameFileDifferentCase = dest.path.lowercased() == url.path.lowercased()
         if !sameFileDifferentCase && FileManager.default.fileExists(atPath: dest.path) {
-            showError("A file named “\(newName)” already exists."); return
+            showError("An item named “\(newName)” already exists."); return
         }
         do { try FileManager.default.moveItem(at: url, to: dest) }
         catch { showError(error.localizedDescription); return }
 
         generation += 1
-        if let i = rawItems.firstIndex(where: { $0.url == url }) {
+        if isDir {
+            if let i = rawFolders.firstIndex(where: { $0.url == url }) {
+                rawFolders[i] = FolderItem(url: dest, name: newName, modified: rawFolders[i].modified)
+                applySort()
+            }
+        } else if let i = rawItems.firstIndex(where: { $0.url == url }) {
             let old = rawItems[i]
             let mod = (try? dest.resourceValues(forKeys: [.contentModificationDateKey]))?
                 .contentModificationDate ?? old.modified
@@ -332,19 +433,27 @@ final class AppState: ObservableObject {
         if previewURL == url { previewURL = dest }
     }
 
-    func trashSelected() { trash(urlsForPhotoshop) }
+    func trashSelected() { trash(currentEntryURLs) }
 
-    /// Moves files to the Trash (recoverable from Finder).
+    /// Moves files and folders to the Trash (recoverable from Finder).
     func trash(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
-        if urls.count > 1 {
+        let hasFolder = urls.contains { isDirectory($0) }
+        if urls.count > 1 || hasFolder {
             let a = NSAlert()
-            a.messageText = "Move \(urls.count) items to the Trash?"
+            if urls.count == 1 {
+                a.messageText = "Move “\(urls[0].lastPathComponent)” and everything in it to the Trash?"
+            } else if hasFolder {
+                a.messageText = "Move \(urls.count) items, including folders, to the Trash?"
+            } else {
+                a.messageText = "Move \(urls.count) items to the Trash?"
+            }
             a.addButton(withTitle: "Move to Trash")
             a.addButton(withTitle: "Cancel")
             guard a.runModal() == .alertFirstButtonReturn else { return }
         }
-        let firstIndex = urls.compactMap { index(of: $0) }.min() ?? 0
+        let order = orderedURLs
+        let firstIndex = urls.compactMap { order.firstIndex(of: $0) }.min() ?? 0
         var removed = Set<URL>()
         for u in urls {
             do { try FileManager.default.trashItem(at: u, resultingItemURL: nil); removed.insert(u) }
@@ -354,15 +463,95 @@ final class AppState: ObservableObject {
 
         generation += 1
         rawItems.removeAll { removed.contains($0.url) }
+        rawFolders.removeAll { removed.contains($0.url) }
         applySort()
         for k in slots.indices { if let s = slots[k], removed.contains(s) { slots[k] = nil } }
         if let pv = previewURL, removed.contains(pv) { previewURL = nil }
         selection = []; anchor = nil
-        if mode == .grid, !items.isEmpty {
-            let u = items[min(firstIndex, items.count - 1)].url
+        let order2 = orderedURLs
+        if mode == .grid, !order2.isEmpty {
+            let u = order2[min(firstIndex, order2.count - 1)]
             selection = [u]; anchor = u
         }
     }
+
+    /// Moves files/folders into `dest`. Name clashes are kept apart ("name 2.ext").
+    func move(_ urls: [URL], into dest: URL) {
+        let fm = FileManager.default
+        let destStd = dest.standardizedFileURL
+        var moved = Set<URL>()
+        for u in urls {
+            let std = u.standardizedFileURL
+            if std == destStd { continue }
+            if std.deletingLastPathComponent() == destStd { continue }
+            if destStd.path.hasPrefix(std.path + "/") { continue }   // folder into itself
+            let target = Self.uniqueURL(dest.appendingPathComponent(u.lastPathComponent))
+            do { try fm.moveItem(at: u, to: target); moved.insert(std) }
+            catch { showError(error.localizedDescription) }
+        }
+        guard !moved.isEmpty else { return }
+
+        generation += 1
+        rawItems.removeAll { moved.contains($0.url.standardizedFileURL) }
+        rawFolders.removeAll { moved.contains($0.url.standardizedFileURL) }
+        applySort()
+        for k in slots.indices {
+            if let s = slots[k], moved.contains(s.standardizedFileURL) { slots[k] = nil }
+        }
+        if let pv = previewURL, moved.contains(pv.standardizedFileURL) { previewURL = nil }
+        selection = selection.filter { !moved.contains($0.standardizedFileURL) }
+        if let a = anchor, moved.contains(a.standardizedFileURL) { anchor = nil }
+    }
+
+    func moveToChosenFolder(_ urls: [URL]) {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = true
+        p.canChooseFiles = false
+        p.canCreateDirectories = true
+        p.prompt = "Move"
+        if p.runModal() == .OK, let u = p.url { move(urls, into: u) }
+    }
+
+    nonisolated static func uniqueURL(_ url: URL) -> URL {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path) else { return url }
+        let dir = url.deletingLastPathComponent()
+        let ext = url.pathExtension
+        let base = url.deletingPathExtension().lastPathComponent
+        var n = 2
+        while true {
+            let name = ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)"
+            let candidate = dir.appendingPathComponent(name)
+            if !fm.fileExists(atPath: candidate.path) { return candidate }
+            n += 1
+        }
+    }
+
+    // MARK: Drag & drop
+
+    /// Provider for dragging an item; remembers the whole selection when the item is part of it.
+    func dragProvider(for url: URL) -> NSItemProvider {
+        draggingURLs = (mode == .grid && selection.contains(url))
+            ? orderedURLs.filter { selection.contains($0) } : [url]
+        return NSItemProvider(object: url as NSURL)
+    }
+
+    func handleDrop(_ providers: [NSItemProvider], into dest: URL) -> Bool {
+        guard let p = providers.first(where: { $0.canLoadObject(ofClass: URL.self) }) else { return false }
+        _ = p.loadObject(ofClass: URL.self) { url, _ in
+            guard let url else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let inGroup = self.draggingURLs.contains { $0.standardizedFileURL == url.standardizedFileURL }
+                let group = inGroup ? self.draggingURLs : [url]
+                self.draggingURLs = []
+                self.move(group, into: dest)
+            }
+        }
+        return true
+    }
+
+    // MARK: Apps
 
     func appURL(bundleID: String) -> URL? {
         if bundleID == "com.adobe.Photoshop" { return Self.photoshopURL() }
@@ -396,13 +585,15 @@ final class AppState: ObservableObject {
         FileManager.default.displayName(atPath: app.path).replacingOccurrences(of: ".app", with: "")
     }
 
-    /// Files a context-menu action applies to: the whole selection if the clicked item is part of it.
-    func targetURLs(for item: ImageItem) -> [URL] {
-        if mode == .grid && selection.contains(item.url) {
-            return items.filter { selection.contains($0.url) }.map(\.url)
+    /// Entries a context-menu action applies to: the whole selection if the clicked one is part of it.
+    func targetURLs(for url: URL) -> [URL] {
+        if mode == .grid && selection.contains(url) {
+            return orderedURLs.filter { selection.contains($0) }
         }
-        return [item.url]
+        return [url]
     }
+
+    func targetURLs(for item: ImageItem) -> [URL] { targetURLs(for: item.url) }
 
     private static func photoshopURL() -> URL? {
         if let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.adobe.Photoshop") { return u }

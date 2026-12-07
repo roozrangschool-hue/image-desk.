@@ -15,6 +15,10 @@ struct ImageDeskApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("Open Folder…") { state.chooseFolder() }
                     .keyboardShortcut("o")
+                Button("New Folder") { state.newFolder() }
+                    .keyboardShortcut("n", modifiers: [.command, .shift])
+                Button("Enclosing Folder") { state.goUp() }
+                    .keyboardShortcut(.upArrow, modifiers: .command)
                 Divider()
                 Button("Rename…") { state.renameSelected() }
                     .keyboardShortcut("r")
